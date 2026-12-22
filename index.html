@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RaktaLink</title>
+<style>
+:root{color-scheme:light dark;--bg:#fff;--card:#f1f3f5;--ink:#1e293b}
+@media(prefers-color-scheme:dark){:root{--bg:#10161f;--card:#1b2430;--ink:#e8edf3}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,sans-serif}
+main{max-width:520px;margin:auto;padding:16px 16px 90px}
+.c{background:var(--card);border-radius:12px;padding:14px;margin:10px 0}
+input,select,button,a.call{font:inherit;width:100%;min-height:46px;border-radius:10px;border:1px solid #94a3b8;background:var(--bg);color:var(--ink);padding:8px 12px;margin:4px 0}
+input[type=checkbox]{width:auto;min-height:0}
+button{font-weight:600}.p{background:#dc2626;border-color:#dc2626;color:#fff}
+a.call{display:block;text-align:center;line-height:28px;text-decoration:none;font-weight:600}
+nav{position:fixed;bottom:0;left:0;right:0;display:flex;gap:4px;background:var(--card);padding:6px}
+.err{color:#dc2626;font-weight:600}
+</style></head><body><main><p class="err" id="msg" role="status"></p><div id="v">Loading…</div></main><nav id="n"></nav>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+// Paste your two values from Supabase: Project Settings, API
+const URL_ = 'YOUR_PROJECT_URL', KEY = 'YOUR_ANON_PUBLIC_KEY';
+const G=['O-','O+','A-','A+','B-','B+','AB-','AB+'];
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>'&#'+c.charCodeAt()+';');
+const opt=(a,x)=>a.map(o=>`<option ${o==x?'selected':''}>${o}</option>`).join('');
+const call=p=>p?`<a class="call" href="tel:${esc(p)}">📞 Call ${esc(p)}</a>`:'';
+let db,user,me,tab='Requests',found=null;
+const say=t=>msg.textContent=t||'';
+const field=(label,name,value='',type='text',req='required')=>`<label>${label}<input name="${name}" type="${type}" value="${esc(value)}" ${req}></label>`;
+
+async function draw(){
+ if(!user){n.innerHTML='';v.innerHTML=`<h1>RaktaLink</h1><form id="auth">${field('Email','email','','email')}${field('Password (6 or more characters)','password','','password')}<button class="p" value="in">Sign in</button><button value="up">Create account</button></form>`;return}
+ const p=await db.from('profiles').select().eq('id',user.id).maybeSingle();if(p.error)return say(p.error.message);me=p.data;
+ if(!me)tab='Profile';
+ n.innerHTML=['Requests','New request','Donors','Profile'].map(t=>`<button data-tab="${t}" class="${t==tab?'p':''}">${t}</button>`).join('');
+ const m=me||{};
+ if(tab=='Profile'){
+  const wait=m.last_donation?Math.ceil((+new Date(m.last_donation)+90*864e5-Date.now())/864e5):0;
+  v.innerHTML=`<h1>My donor profile</h1>${me?`<div class="c">${wait>0?wait+' days until you can donate':'Cooldown complete'}. Lives saved: ${m.lives}</div>`:''}<form id="profile">${field('Full name','name',m.name)}${field('Age','age',m.age,'number')}<label>Blood group<select name="bg">${opt(G,m.bg)}</select></label>${field('City','city',m.city)}${field('Phone (10 digits)','phone',m.phone,'tel')}${field('Last donation date','last_donation',m.last_donation,'date','')}<label><input type="checkbox" name="available" ${m.available!==false?'checked':''}> Available to donate</label><br><label><input type="checkbox" name="share_phone" ${m.share_phone?'checked':''}> Show my phone number in donor search</label><button class="p">Save profile</button></form><button data-out>Sign out</button>`;
+ }else if(tab=='New request'){
+  v.innerHTML=`<h1>Request blood</h1><form id="request">${field('Patient name','patient')}<label>Blood group<select name="bg">${opt(G)}</select></label>${field('Units (1 to 10)','units',1,'number')}${field('Hospital','hospital')}${field('City','city',m.city)}${field('Contact number (10 digits)','phone',m.phone,'tel')}<label>Urgency<select name="urgency">${opt(['Critical','Moderate'])}</select></label>${field('Other details','note','','text','')}<p>Signed-in users will see these details and the number.</p><button class="p">Post request</button></form>`;
+ }else if(tab=='Donors'){
+  v.innerHTML=`<h1>Find donors</h1><form id="find"><label>Patient blood group<select name="need">${opt(G,m.bg)}</select></label>${field('City','place',m.city)}<button class="p">Search</button></form>${found?found.map(d=>`<div class="c"><b>${esc(d.name)}</b> (${d.bg}), ${esc(d.city)}${call(d.phone)||'<br>Number private. Post a request so they can respond.'}</div>`).join('')||'<p>No eligible donors found in that city.</p>':''}`;
+ }else{
+  const [r,d]=await Promise.all([db.from('requests').select().order('created_at',{ascending:false}).limit(100),db.rpc('my_donors')]);
+  if(r.error||d.error)return say((r.error||d.error).message);
+  const steps=['Open','Donor accepted','En route','Completed'];
+  v.innerHTML='<h1>Blood requests</h1>'+(r.data.map(q=>{
+   const mine=q.by_user==user.id,helping=q.donor==user.id,don=d.data.find(x=>x.request_id==q.id);
+   const next=q.status==0&&!mine?'Accept request':q.status==1&&helping?'I am on the way':q.status==2&&mine?'Confirm donation received':'';
+   return `<div class="c"><b>${q.bg}, ${q.units} unit(s): ${esc(q.patient)}</b><br>${esc(q.hospital)}, ${esc(q.city)}<br>${q.urgency}. ${steps[q.status]}<br>${esc(q.note)}${q.status<3&&!mine?call(q.phone):''}${don?`<p>Donor: ${esc(don.name)}</p>${call(don.phone)}`:''}${next?`<button class="p" data-adv="${q.id}">${next}</button>`:''}${mine&&q.status<3?`<button data-del="${q.id}">Cancel request</button>`:''}</div>`}).join('')||'<p>No requests yet.</p>');
+ }
+}
+
+document.addEventListener('submit',async e=>{e.preventDefault();say();
+ const f=e.target,d=Object.fromEntries(new FormData(f));let res;
+ if(f.id=='auth'){res=e.submitter.value=='up'?await db.auth.signUp(d):await db.auth.signInWithPassword(d);
+  if(res.error)return say(res.error.message);if(!res.data.session)say('Check your email to confirm your account, then sign in.');return}
+ if(f.id=='find'){res=await db.rpc('find_donors',d);if(res.error)return say(res.error.message);found=res.data;return draw()}
+ if(f.id=='profile')res=await db.from('profiles').upsert({...d,id:user.id,city:d.city.trim(),last_donation:d.last_donation||null,available:!!d.available,share_phone:!!d.share_phone});
+ else res=await db.from('requests').insert(d);
+ if(res.error)return say(res.error.message);
+ tab='Requests';await draw();say('Saved.')});
+
+document.addEventListener('click',async e=>{const b=e.target.closest('button');if(!b)return;const s=b.dataset;
+ if(s.tab){tab=s.tab;found=null;say();draw()}
+ if('out'in s)await db.auth.signOut();
+ if(s.adv||s.del){b.disabled=true;const res=s.adv?await db.rpc('advance',{rid:+s.adv}):await db.from('requests').delete().eq('id',s.del);say(res.error?.message);draw()}});
+
+if(!window.supabase||URL_.startsWith('YOUR'))v.textContent='Setup needed: add your Supabase URL and anon key in index.html, and check your internet connection.';
+else{db=supabase.createClient(URL_,KEY);
+ db.auth.onAuthStateChange((ev,s)=>{const id=user?.id;user=s?.user;if(ev=='INITIAL_SESSION'||user?.id!=id){tab='Requests';found=null;setTimeout(draw)}});
+ db.channel('r').on('postgres_changes',{event:'*',schema:'public',table:'requests'},()=>{if(user&&tab=='Requests')draw()}).subscribe()}
+</script></body></html>
